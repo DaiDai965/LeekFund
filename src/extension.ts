@@ -13,6 +13,7 @@ import {
   addFundCmd,
   removeFundCmd,
   setFundPositionCmd,
+  setAllFundPositionsCmd,
   setFundExtensionContext,
 } from "./views/fundProvider";
 import { StatusBarManager } from "./views/statusBar";
@@ -47,6 +48,10 @@ export function activate(context: vscode.ExtensionContext) {
     vscode.commands.registerCommand(
       "leekme.setFundPosition",
       setFundPositionCmd,
+    ),
+    vscode.commands.registerCommand(
+      "leekme.setAllFundPositions",
+      setAllFundPositionsCmd,
     ),
     vscode.commands.registerCommand("leekme.removeFund", removeFundCmd),
     vscode.commands.registerCommand("leekme.refresh", () => refreshAll()),
