@@ -2,7 +2,7 @@
   "name": "leekme",
   "displayName": "LeekMe 韭菜行情",
   "description": "VSCode 摸鱼神器：A股 / 港股 / 美股 / 基金实时行情，状态栏滚动 + 侧边栏自选股 + K线/分时 Webview",
-  "version": "0.0.15",
+  "version": "0.0.21",
   "publisher": "leek",
   "engines": {
     "vscode": "^1.70.0"
@@ -201,7 +201,9 @@
   "scripts": {
     "vscode:prepublish": "npm run compile",
     "compile": "tsc -p ./",
-    "watch": "tsc -watch -p ./"
+    "watch": "tsc -watch -p ./",
+    "clean:vsix": "node scripts/clean-vsix.js",
+    "package": "npx --yes @vscode/vsce package --no-yarn --allow-missing-repository --skip-license && npm run clean:vsix"
   },
   "dependencies": {
     "iconv-lite": "^0.6.3"
