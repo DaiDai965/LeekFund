@@ -118,6 +118,36 @@ function httpsGetJson(url: string): Promise<any> {
   });
 }
 
+function httpsGetText(url: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const req = https.get(
+      url,
+      {
+        headers: {
+          "User-Agent":
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) LeekMe/0.0.1",
+          Referer: "https://finance.sina.com.cn/",
+          Accept: "application/json,text/plain,*/*",
+          "Cache-Control": "no-cache",
+        },
+        timeout: 8000,
+      },
+      (res) => {
+        if (!res.statusCode || res.statusCode >= 400) {
+          reject(new Error(`HTTP ${res.statusCode}`));
+          res.resume();
+          return;
+        }
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        res.on("end", () => resolve(Buffer.concat(chunks).toString("utf-8")));
+      },
+    );
+    req.on("error", reject);
+    req.on("timeout", () => req.destroy(new Error("请求超时")));
+  });
+}
+
 function toEastMoneySecId(code: string): string {
   const c = code.toLowerCase();
   if (c.startsWith("sh")) return `1.${c.substring(2)}`;
@@ -132,28 +162,69 @@ function toEastMoneySecId(code: string): string {
 async function fetchKLine(
   code: string,
   klt: number,
-): Promise<{ points: KLinePoint[] }> {
-  const secid = toEastMoneySecId(code);
-  const url =
-    `https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=${encodeURIComponent(secid)}` +
-    `&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61` +
-    `&klt=${klt}&fqt=1&end=20500101&lmt=180&_=${Date.now()}`;
-  const json = await httpsGetJson(url);
-  const klines: string[] = json?.data?.klines || [];
-  if (!klines.length) throw new Error("未获取到K线数据");
-  const points = klines.map((row) => {
-    const p = row.split(",");
+): Promise<{ points: KLinePoint[]; source: string }> {
+  try {
+    const secid = toEastMoneySecId(code);
+    const url =
+      `https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=${encodeURIComponent(secid)}` +
+      `&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61` +
+      `&klt=${klt}&fqt=1&end=20500101&lmt=180&_=${Date.now()}`;
+    const json = await httpsGetJson(url);
+    const klines: string[] = json?.data?.klines || [];
+    if (!klines.length) throw new Error("东方财富无K线数据");
     return {
-      time: p[0],
-      open: Number(p[1]),
-      close: Number(p[2]),
-      high: Number(p[3]),
-      low: Number(p[4]),
-      volume: Number(p[5]),
-      pct: Number(p[8] || 0),
+      source: "eastmoney",
+      points: klines.map((row) => {
+        const p = row.split(",");
+        return {
+          time: p[0],
+          open: Number(p[1]),
+          close: Number(p[2]),
+          high: Number(p[3]),
+          low: Number(p[4]),
+          volume: Number(p[5]),
+          pct: Number(p[8] || 0),
+        };
+      }),
+    };
+  } catch (e) {
+    return fetchSinaKLine(code, klt, (e as Error).message);
+  }
+}
+
+async function fetchSinaKLine(
+  code: string,
+  klt: number,
+  reason: string,
+): Promise<{ points: KLinePoint[]; source: string }> {
+  const c = code.toLowerCase();
+  if (!c.startsWith("sh") && !c.startsWith("sz")) {
+    throw new Error(`东方财富加载失败：${reason}`);
+  }
+  const scale = klt === 102 ? 1200 : klt === 103 ? 7200 : 240;
+  const url =
+    `https://quotes.sina.cn/cn/api/json_v2.php/CN_MarketData.getKLineData?symbol=${c}` +
+    `&scale=${scale}&ma=no&datalen=180&_=${Date.now()}`;
+  const text = await httpsGetText(url);
+  const rows: any[] = JSON.parse(text);
+  if (!Array.isArray(rows) || rows.length === 0) {
+    throw new Error(`新浪兜底也未获取到K线数据（${reason}）`);
+  }
+  const points = rows.map((r, i) => {
+    const close = Number(r.close);
+    const prev = i > 0 ? Number(rows[i - 1].close) : Number(r.open);
+    const pct = prev ? ((close - prev) / prev) * 100 : 0;
+    return {
+      time: String(r.day),
+      open: Number(r.open),
+      close,
+      high: Number(r.high),
+      low: Number(r.low),
+      volume: Number(r.volume || 0),
+      pct,
     };
   });
-  return { points };
+  return { points, source: "sina" };
 }
 
 async function fetchTrend(
@@ -231,6 +302,12 @@ function renderHtml(code: string, externalUrl: string): string {
     .spinner { width: 34px; height: 34px; border: 3px solid #1e293b; border-top-color: #ef4444; border-radius: 50%; animation: spin .8s linear infinite; margin: 0 auto 12px; }
     @keyframes spin { to { transform: rotate(360deg); } }
     .overlay { position: absolute; left: 12px; bottom: 10px; color: #64748b; font-size: 12px; background: rgba(2, 6, 23, .72); padding: 4px 8px; border-radius: 999px; pointer-events: none; }
+    .tooltip { position: absolute; z-index: 5; min-width: 190px; max-width: 280px; padding: 9px 10px; border-radius: 8px; background: rgba(15, 23, 42, .96); border: 1px solid #334155; box-shadow: 0 12px 30px rgba(0,0,0,.45); color: #dbeafe; font-size: 12px; line-height: 1.55; pointer-events: none; display: none; white-space: nowrap; }
+    .tooltip .row { display: flex; justify-content: space-between; gap: 12px; }
+    .tooltip .title { font-size: 12px; color: #e2e8f0; margin-bottom: 4px; font-weight: 700; }
+    .tooltip .red { color: #ef4444; }
+    .tooltip .green { color: #22c55e; }
+    .tooltip .blue { color: #38bdf8; }
     @media (max-width: 860px) { .topbar { height: auto; grid-template-columns: 1fr; } .tabs { justify-content: flex-start; flex-wrap: wrap; } .actions { justify-content: space-between; } .status { text-align: left; } }
   </style>
 </head>
@@ -248,6 +325,7 @@ function renderHtml(code: string, externalUrl: string): string {
       <canvas id="canvas"></canvas>
       <div class="loading" id="loading"><div><div class="spinner"></div>正在加载日K...</div></div>
       <div class="overlay" id="overlay">同花顺风格 · 5 秒自动刷新</div>
+      <div class="tooltip" id="tooltip"></div>
     </div>
   </div>
 <script>
@@ -265,6 +343,7 @@ const canvas = document.getElementById('canvas');
 const ctx = canvas.getContext('2d');
 const loadingEl = document.getElementById('loading');
 const statusEl = document.getElementById('status');
+const tooltipEl = document.getElementById('tooltip');
 
 function setStatus(text) { statusEl.textContent = text; }
 function sign(n) { return n >= 0 ? '+' : ''; }
@@ -302,6 +381,8 @@ function requestChart(label, auto = false) {
   renderTabs();
   document.getElementById('activeLabel').textContent = label;
   if (!auto) loadingEl.style.display = 'flex';
+  tooltipEl.style.display = 'none';
+  hoverIndex = -1;
   setStatus(auto ? '自动刷新...' : '加载中...');
   vscode.postMessage({ type: 'loadChart', label });
 }
@@ -354,28 +435,27 @@ function drawLine(values, xFor, yFor, stroke) {
 }
 
 function drawTooltipBox(lines, x, y, positive) {
-  const pad = 8;
-  ctx.font = '12px -apple-system, Segoe UI, sans-serif';
-  const width = Math.max(...lines.map(l => ctx.measureText(l.text).width)) + pad * 2;
-  const lineH = 18;
-  const height = lines.length * lineH + pad * 2 - 4;
-  const cw = canvas.clientWidth;
-  const ch = canvas.clientHeight;
-  let bx = x + 12;
-  let by = y + 12;
-  if (bx + width > cw - 8) bx = x - width - 12;
-  if (by + height > ch - 8) by = y - height - 12;
-  ctx.fillStyle = 'rgba(15, 23, 42, 0.94)';
-  ctx.strokeStyle = positive ? '#ef4444' : '#22c55e';
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.roundRect(bx, by, width, height, 8);
-  ctx.fill();
-  ctx.stroke();
-  lines.forEach((line, idx) => {
-    ctx.fillStyle = line.color || '#dbeafe';
-    ctx.fillText(line.text, bx + pad, by + pad + 12 + idx * lineH);
-  });
+  const panel = document.getElementById('panel');
+  const rect = panel.getBoundingClientRect();
+  tooltipEl.innerHTML = lines.map((line, idx) => {
+    const cls = line.cls || '';
+    if (idx === 0) return '<div class="title">' + line.text + '</div>';
+    const parts = String(line.text).split(':');
+    if (parts.length >= 2) {
+      return '<div class="row ' + cls + '"><span>' + parts[0] + '</span><b>' + parts.slice(1).join(':').trim() + '</b></div>';
+    }
+    return '<div class="row ' + cls + '"><span>' + line.text + '</span></div>';
+  }).join('');
+  tooltipEl.style.borderColor = positive ? '#ef4444' : '#22c55e';
+  tooltipEl.style.display = 'block';
+  const tw = tooltipEl.offsetWidth;
+  const th = tooltipEl.offsetHeight;
+  let left = x + 14;
+  let top = y + 14;
+  if (left + tw > rect.width - 8) left = x - tw - 14;
+  if (top + th > rect.height - 8) top = y - th - 14;
+  tooltipEl.style.left = Math.max(8, left) + 'px';
+  tooltipEl.style.top = Math.max(8, top) + 'px';
 }
 
 function drawCrosshair(index) {
@@ -410,9 +490,9 @@ function drawCrosshair(index) {
     const pct = m.preClose ? change / m.preClose * 100 : 0;
     lines = [
       { text: p.time },
-      { text: '价格: ' + fmt(price), color: up ? '#ef4444' : '#22c55e' },
-      { text: '涨跌: ' + sign(change) + fmt(change) + ' (' + sign(pct) + fmt(pct) + '%)', color: up ? '#ef4444' : '#22c55e' },
-      { text: '均价: ' + fmt(p.avg), color: '#38bdf8' },
+      { text: '价格: ' + fmt(price), cls: up ? 'red' : 'green' },
+      { text: '涨跌: ' + sign(change) + fmt(change) + ' (' + sign(pct) + fmt(pct) + '%)', cls: up ? 'red' : 'green' },
+      { text: '均价: ' + fmt(p.avg), cls: 'blue' },
       { text: '成交量: ' + fmt(p.volume, 0) },
     ];
   } else {
@@ -422,8 +502,8 @@ function drawCrosshair(index) {
     lines = [
       { text: p.time },
       { text: '开: ' + fmt(p.open) + '  高: ' + fmt(p.high) },
-      { text: '低: ' + fmt(p.low) + '  收: ' + fmt(p.close), color: up ? '#ef4444' : '#22c55e' },
-      { text: '涨跌: ' + sign(change) + fmt(change) + ' (' + sign(pct) + fmt(pct) + '%)', color: change >= 0 ? '#ef4444' : '#22c55e' },
+      { text: '低/收: ' + fmt(p.low) + ' / ' + fmt(p.close), cls: up ? 'red' : 'green' },
+      { text: '涨跌: ' + sign(change) + fmt(change) + ' (' + sign(pct) + fmt(pct) + '%)', cls: change >= 0 ? 'red' : 'green' },
       { text: '成交量: ' + fmt(p.volume, 0) },
     ];
   }
@@ -531,6 +611,7 @@ canvas.addEventListener('mousemove', (e) => {
   if (x < chartMeta.left || x > chartMeta.right || y < chartMeta.top || y > chartMeta.bottom) {
     if (hoverIndex !== -1) {
       hoverIndex = -1;
+      tooltipEl.style.display = 'none';
       draw(lastData.kind, lastData.payload, lastData.label);
     }
     return;
@@ -546,6 +627,7 @@ canvas.addEventListener('mousemove', (e) => {
 canvas.addEventListener('mouseleave', () => {
   if (!lastData) return;
   hoverIndex = -1;
+  tooltipEl.style.display = 'none';
   draw(lastData.kind, lastData.payload, lastData.label);
 });
 
